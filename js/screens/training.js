@@ -1954,6 +1954,7 @@ window.Screens.training = function (mount) {
         <button class="tr-tab" data-tab="working-weight"><span class="tt-lg">Рабочий вес</span><span class="tt-sm">Веса</span></button>
         <button class="tr-tab" data-tab="summary">Итоги</button>
         <button class="tr-tab" data-tab="nutrition">Питание</button>
+        ${window.RecipeLibrary?.available() ? '<button class="tr-tab" data-tab="recipes">Рецепты</button>' : ''}
         ${window.Challenges && !window.__coachMode ? '<button class="tr-tab" data-tab="challenges">Челленджи</button>' : ''}
         <button class="tr-tab tr-tab-ai" data-tab="ai"><i class="ti ti-sparkles"></i> Программа</button>
         <button class="tr-tab tr-tab-ai" data-tab="ai-insights"><i class="ti ti-chart-dots"></i> Разбор</button>
@@ -2376,10 +2377,12 @@ window.Screens.training = function (mount) {
   }
 
   function renderTab(tab) {
+    window.TrainingRecipes?.unmount();
     /* Программа, Разбор и Чат AI-тренера: отдельные вкладки на всю ширину, внутри один модуль TrainingAI */
     const AIV = { 'ai': 'plan', 'ai-insights': 'insights', 'ai-chat': 'chat' }, aiTab = tab;
     if (AIV[tab]) { window._aiView = AIV[tab]; window._aiHideViews = true; tab = 'ai'; }
     const prevTab = content.dataset.tab; content.dataset.tab = aiTab;
+    if (tab === 'recipes' && window.RecipeLibrary?.available() && window.TrainingRecipes) { TrainingRecipes.render(content); return; }
     /* челленджи живут отдельно от плана: работают и без плана тренировок */
     if (tab === 'challenges' && window.Challenges) { Challenges.render(content); return; }
     refreshUndoState();

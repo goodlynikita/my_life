@@ -1,5 +1,5 @@
 import { initializeApp } from "./vendor/firebase-10.12.0/firebase-app.js";
-import { getDatabase, ref, set, get, push, update, runTransaction, onValue, increment } from "./vendor/firebase-10.12.0/firebase-database.js";
+import { getDatabase, ref, set, get, push, update, runTransaction, onValue, increment, query, orderByKey, startAt, endAt } from "./vendor/firebase-10.12.0/firebase-database.js";
 import {
   getAuth,
   createUserWithEmailAndPassword,
@@ -761,8 +761,9 @@ const FirebaseSync = (() => {
   async function markSharedUse(code) { const u = _auth.currentUser; if (!u) return; try { await set(ref(_db, 'sharedTemplateUses/' + code + '/' + u.uid), Date.now()); } catch (e) {} }
   async function mySharedList() {
     const u = _auth.currentUser; if (!u) return [];
-    const s = await get(ref(_db, 'userShared/' + u.uid)); if (!s.exists()) return [];
-    const list = Object.entries(s.val()).map(([code, v]) => ({ code, name: v && v.name, at: v && v.at, uses: 0 }));
+    /* Только коды шаблонов: личные файлы _recipes сюда не загружаются. Ключи индексируются Firebase автоматически. */
+    const s = await get(query(ref(_db, 'userShared/' + u.uid), orderByKey(), startAt('0'), endAt('Z\uf8ff'))); if (!s.exists()) return [];
+    const list = Object.entries(s.val()).filter(([code]) => /^[A-Z0-9]{6,10}$/.test(code)).map(([code, v]) => ({ code, name: v && v.name, at: v && v.at, uses: 0 }));
     await Promise.all(list.map(async x => { try { const us = await get(ref(_db, 'sharedTemplateUses/' + x.code)); x.uses = us.exists() ? Object.keys(us.val()).length : 0; } catch (e) {} }));
     return list.sort((a, b) => (b.at || 0) - (a.at || 0));
   }
@@ -770,6 +771,35 @@ const FirebaseSync = (() => {
     const u = _auth.currentUser; if (!u) return;
     await set(ref(_db, 'sharedTemplates/' + code), null);
     await set(ref(_db, 'userShared/' + u.uid + '/' + code), null);
+  }
+
+  /* Личная библиотека, отдельно от users/{uid} и nik-data: ни запуск, ни резервные копии Store
+     не скачивают документы. Действующие правила userShared разрешают доступ только auth.uid.
+     index содержит обложки и описания; files читается только по одному выбранному id. */
+  function recipeRoot(uid, id) {
+    const u = _auth.currentUser;
+    if (!u || u.uid !== uid || !window.AUTH_CONFIG?.ownerEmail || u.email !== window.AUTH_CONFIG.ownerEmail || isCoachUser(u) || window.__coachMode) throw new Error('recipe-auth');
+    if (id !== undefined && !/^[a-zA-Z0-9_-]{10,80}$/.test(id)) throw new Error('recipe-id');
+    return 'userShared/' + uid + '/_recipes';
+  }
+  async function recipeIndex(uid) {
+    const path = recipeRoot(uid), snap = await get(ref(_db, path + '/index'));
+    recipeRoot(uid); return snap.exists() ? snap.val() : {};
+  }
+  async function recipeFile(uid, id) {
+    const path = recipeRoot(uid, id), snap = await get(ref(_db, path + '/files/' + id));
+    recipeRoot(uid, id); return snap.exists() ? snap.val() : null;
+  }
+  async function recipePut(uid, id, meta, file) {
+    const path = recipeRoot(uid, id), changes = { ['index/' + id]: sanitizeKeys(meta) };
+    if (file) changes['files/' + id] = file;
+    await update(ref(_db, path), changes);
+    recipeRoot(uid, id);
+  }
+  async function recipeDelete(uid, id) {
+    const path = recipeRoot(uid, id);
+    await update(ref(_db, path), { ['index/' + id]: null, ['files/' + id]: null });
+    recipeRoot(uid, id);
   }
 
   /* ── Общие челленджи ──
@@ -966,6 +996,7 @@ const FirebaseSync = (() => {
 
   return {
     shareTemplate, getShared, markSharedUse, mySharedList, removeShared,
+    recipeIndex, recipeFile, recipePut, recipeDelete,
     chCreate, chGet, chPut, chWatch, chMe,
     isTrainer, becomeTrainer, findInvite, myTrainer, createAccessKey, myAccessKey, revokeAccessKey, connectTrainer, disconnectTrainer, myTrainerCached: () => _myTrainer, loadSlots, slotsOn,
     inboxClaim, inboxDrop, inboxTake,

@@ -1,8 +1,9 @@
 /* ============================================================
    SERVICE WORKER — офлайн кеш
    ============================================================ */
-const CACHE = 'nik-system-v329';
+const CACHE = 'nik-system-v330';
 const HERO_MEDIA_CACHE = 'nik-hero-media-v1';
+const RECIPE_PDF_CACHE = 'nik-recipes-pdf-v1';
 
 const STATIC = [
   './',
@@ -35,6 +36,7 @@ const STATIC = [
   './css/home.css',
   './css/slides-kit.css',
   './css/training.css',
+  './css/recipes.css',
   './css/challenges.css',
   './css/coach-home.css',
   './css/sections.css',
@@ -73,6 +75,8 @@ const STATIC = [
   './js/screens/login.js',
   './js/screens/home.js',
   './js/screens/training.js',
+  './js/recipe-library.js',
+  './js/screens/training-recipes.js',
   './js/screens/training-ai.js',
   './js/coach-dash.js',
   './js/share-tpl.js',
@@ -154,7 +158,7 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE && k !== CDN_CACHE && k !== HERO_MEDIA_CACHE).map(k => caches.delete(k)))
+      Promise.all(keys.filter(k => k !== CACHE && k !== CDN_CACHE && k !== HERO_MEDIA_CACHE && k !== RECIPE_PDF_CACHE).map(k => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
@@ -176,6 +180,14 @@ self.addEventListener('fetch', e => {
   /* Новые версии графики персонажа и ледяных шаров грузятся после открытия экрана, не задерживая установку.
      Их отдельный кэш переживает обновления приложения и остаётся доступен без сети. */
   const parsed = new URL(url);
+  /* Только библиотека просмотра, без личных документов: они хранятся в IndexedDB своего uid. */
+  if (parsed.origin === self.location.origin && /\/js\/vendor\/pdfjs-4\.10\.38\/(?:pdf|pdf\.worker)\.min\.js$/.test(parsed.pathname)) {
+    e.respondWith(caches.open(RECIPE_PDF_CACHE).then(async cache => {
+      const cached = await cache.match(req); if (cached) return cached;
+      const response = await fetch(req); if (response.ok) await cache.put(req, response.clone()); return response;
+    }));
+    return;
+  }
   if (parsed.origin === self.location.origin && /\/img\/(?:hero\/(?:looks|props|scenes)|wa\/habit-orbs)-v\d+\.webp$/.test(parsed.pathname)) {
     e.respondWith(caches.open(HERO_MEDIA_CACHE).then(async cache => {
       const hit = await cache.match(req, { ignoreSearch: true }); if (hit) return hit;

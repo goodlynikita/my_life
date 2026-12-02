@@ -1,0 +1,33 @@
+name: Проверка доступа к you-app.ru
+on:
+  push:
+    branches: [diagnostic/hosting-readonly-20261202]
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Проверка опубликованных файлов и доступа к бакету
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.YC_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.YC_SECRET }}
+          AWS_DEFAULT_REGION: ru-central1
+        run: |
+          python - <<'PY'
+          import subprocess,json,urllib.request,urllib.error
+          def command(args):
+              p=subprocess.run(['aws','--endpoint-url=https://storage.yandexcloud.net','s3api']+args,capture_output=True,text=True)
+              if p.returncode: return {'error':p.stderr.strip()}
+              try: return json.loads(p.stdout)
+              except: return {}
+          result={}
+          for path in ['index.html','img/m/body.png','js/vendor/pdfjs-4.10.38/pdf.min.js']:
+              try:
+                  r=urllib.request.urlopen('https://you-app.ru/'+path,timeout=20);result[path]={'publicStatus':r.status}
+              except urllib.error.HTTPError as e:result[path]={'publicStatus':e.code}
+              except Exception as e:result[path]={'publicError':str(e)}
+          head=command(['head-object','--bucket','you-app.ru','--key','index.html']);result['signedIndex']={k:head[k] for k in ['ContentLength','LastModified','error'] if k in head}
+          acl=command(['get-bucket-acl','--bucket','you-app.ru']);result['bucketAcl']={'error':acl['error']} if 'error' in acl else {'publicGrants':[g.get('Permission') for g in acl.get('Grants',[]) if 'AllUsers' in g.get('Grantee',{}).get('URI','')]}
+          obj=command(['get-object-acl','--bucket','you-app.ru','--key','index.html']);result['indexAcl']={'error':obj['error']} if 'error' in obj else {'publicGrants':[g.get('Permission') for g in obj.get('Grants',[]) if 'AllUsers' in g.get('Grantee',{}).get('URI','')]}
+          policy=command(['get-bucket-policy','--bucket','you-app.ru']);result['policy']={'error':policy['error']} if 'error' in policy else {'statements':[{'effect':s.get('Effect'),'public':s.get('Principal')=='*' or s.get('Principal')=={'AWS':'*'},'hasCondition':bool(s.get('Condition'))} for s in json.loads(policy.get('Policy','{}')).get('Statement',[])]}
+          print(json.dumps(result,ensure_ascii=False,indent=2))
+          PY

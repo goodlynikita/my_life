@@ -51,3 +51,6 @@ jobs:
           # служебные файлы и старые копии, которых не должно быть на сайте
           for f in FIREBASE_RULES_v139.json FIREBASE_RULES_v140.json FIREBASE_RULES_v141.json generate-hash.html clean-goals.html js/index.html js/clean-goals.html js/generate-hash.html js/screens/home.js.bak; do $S3 rm "s3://you-app.ru/$f" || true; done
           $S3 rm s3://you-app.ru/js/js --recursive || true
+
+      - name: Проверка доступности опубликованных файлов
+        run: python server/check-hosting.py https://you-app.ru

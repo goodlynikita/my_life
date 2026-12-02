@@ -22,7 +22,7 @@
         if (!user) try { user = validAccount(JSON.parse(localStorage.getItem(key) || 'null')); } catch (e) {}
         resolve(user);
       }
-      var timer = setTimeout(function () { finish(null); }, 100);
+      var timer = setTimeout(function () { finish(null); }, 1000);
       try {
         if (!window.indexedDB) { finish(JSON.parse(localStorage.getItem(key) || 'null')); return; }
         var request = indexedDB.open('firebaseLocalStorageDb');

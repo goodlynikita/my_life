@@ -811,7 +811,14 @@ const EXERCISE_PROGRESSION = {
 };
 
 function trGetProgression(exName) {
-  return EXERCISE_PROGRESSION[exName] || null;
+  if (!String(exName || '').trim()) return null;
+  const family = trFamKey(exName);
+  const known = Object.keys(EXERCISE_PROGRESSION).find(name => trFamKey(name) === family);
+  if (known) return EXERCISE_PROGRESSION[known];
+  if (/пуловер/i.test(family)) return EXERCISE_PROGRESSION['Пуловер'];
+  /* Свои названия тоже получают цель. Не угадываем шаг весового стека или гантелей. */
+  if (/пресс|скручив|подъем ног|подъём ног/i.test(family)) return { min: 12, max: 20, step: 0 };
+  return { min: 8, max: 12, step: null, generic: true };
 }
 
 /* Крайнее выполнение упражнения: сначала ищем в текущем плане,
@@ -928,6 +935,10 @@ function trProgressionHint(plan, exName) {
   }
 
   if (reps >= prog.max) {
+    if (prog.generic) return {
+      type: 'increase',
+      html: `<div class="tr-prog-hint tr-prog-up"><div class="tr-prog-last">Прошлый раз: ${lastLine}</div><div class="tr-prog-target"><i class="ti ti-trending-up"></i> Если все подходы получились с чистой техникой, добавь минимальный доступный вес. Цель: ${trEsc(sets)} × ${prog.min}–${prog.max}</div></div>`
+    };
     /* Закрыл все повторы — поднимаем вес */
     const newWeight = weight + prog.step;
     return {
@@ -1061,7 +1072,22 @@ function trMigrateDayToSessions(day) {
   delete day.type;
   delete day.groups;
   delete day.exercises;
-  return day;
+  return trMigrateDayToSessions(day);
+}
+
+/* Копируется одна тренировка, без отметки дня и привязки к очереди AI. */
+function trCopySessionToDay(plan, srcWeek, srcDay, srcSession, targetWeek, targetDay) {
+  if (srcWeek === targetWeek && srcDay === targetDay) return null;
+  const source = plan?.weeks?.[srcWeek]?.days?.[srcDay], target = plan?.weeks?.[targetWeek]?.days?.[targetDay];
+  if (!source || !target) return null;
+  const normalized = trMigrateDayToSessions(JSON.parse(JSON.stringify(source)));
+  const session = normalized.sessions[srcSession]; if (!session) return null;
+  const copy = JSON.parse(JSON.stringify(session));
+  for (const key of ['ai', 'aiQ', 'aiSig', 'aiOk']) delete copy[key];
+  if (copy.id) copy.id = trUid();
+  for (const ex of copy.exercises) if (ex?.id) ex.id = trUid();
+  trMigrateDayToSessions(target); target.sessions.push(copy);
+  return copy;
 }
 
 /* экранирование текста пользователя (заметки, названия), чтобы HTML не исполнялся */
@@ -1147,6 +1173,7 @@ function trRenderDay(day, plan, weekIndex, dayIdx) {
         <div class="tr-session-head">
           <span class="tr-day-tag has-session tr-session-type-tag" title="Сменить тип" data-week="${weekIndex}" data-day="${dayIdx}" data-session="${sessionIdx}" style="${trTagStyle(typeColor)}cursor:pointer;">${trEsc(session.type)}</span>${groupTags}
           <span class="tr-session-actions">
+            <button class="tr-session-copy tr-day-add" data-week="${weekIndex}" data-day="${dayIdx}" data-session="${sessionIdx}" aria-label="Копировать тренировку" title="Копировать в другой день"><i class="ti ti-copy"></i></button>
             <button class="tr-session-move tr-day-add" data-week="${weekIndex}" data-day="${dayIdx}" data-session="${sessionIdx}" aria-label="Перенести тренировку" title="Перенести в другой день"><i class="ti ti-calendar-share"></i></button>
             ${!isRest ? `<button class="tr-day-add tr-session-add-ex" data-week="${weekIndex}" data-day="${dayIdx}" data-session="${sessionIdx}" aria-label="Добавить упражнение" title="Добавить упражнение в эту тренировку"><i class="ti ti-plus"></i></button>` : ''}
             <button class="tr-day-add tr-day-clear" data-week="${weekIndex}" data-day="${dayIdx}" data-session="${sessionIdx}" aria-label="Удалить тренировку" title="Удалить эту тренировку"><i class="ti ti-trash"></i></button>
@@ -2040,7 +2067,7 @@ window.Screens.training = function (mount) {
 
   let collapsedWeeks = loadCollapsedWeeks(currentPlanId, trGetPlans().find(p => p.id === currentPlanId));
 
-  function trOpenMoveModal(plan, srcWeek, srcDay, srcSession, onSave) {
+  function trOpenMoveModal(plan, srcWeek, srcDay, srcSession, onSave, copy = false) {
     /* дни от сегодня (прошедшие и текущий пропускаем), занятые подписаны */
     const t0 = new Date(); t0.setHours(0, 0, 0, 0);
     const options = [];
@@ -2048,18 +2075,19 @@ window.Screens.training = function (mount) {
       w.days.forEach((d, di) => {
         if (wi === srcWeek && di === srcDay) return;
         const dt = window.TrainingAI && TrainingAI.planDayDate ? TrainingAI.planDayDate(plan, d.date) : null;
-        if (dt && dt < t0) return;
-        trMigrateDayToSessions(d);
-        const busy = (d.sessions || []).filter(x => x && x.type !== 'Отдых').map(x => (x.groups && x.groups.length ? x.groups.join(', ') : x.type)).join(' · ');
-        options.push({ wi, di, date: d.date, dow: d.dow, today: dt && +dt === +t0, busy });
+        if (!copy && dt && dt < t0) return;
+        const sessions = trMigrateDayToSessions(JSON.parse(JSON.stringify(d))).sessions;
+        const busy = sessions.filter(x => x && x.type !== 'Отдых').map(x => (x.groups && x.groups.length ? x.groups.join(', ') : x.type)).join(' · ');
+        options.push({ wi, di, date: d.date, dow: d.dow, today: dt && +dt === +t0, past: !!(dt && dt < t0), busy });
       });
     });
+    if (copy) options.sort((a, b) => Number(a.past) - Number(b.past));
 
     const overlay = document.createElement('div');
     overlay.className = 'tr-modal-overlay';
     overlay.innerHTML = `
       <div class="tr-modal tr-move" style="max-height:80vh; overflow-y:auto;">
-        <p class="tr-modal-title">Перенести тренировку</p>
+        <p class="tr-modal-title">${copy ? 'Копировать' : 'Перенести'} тренировку</p>
         <p class="tr-ask-hint">Выбери день</p>
         <div class="tr-move-grid">
           ${options.map(o => `
@@ -2082,19 +2110,20 @@ window.Screens.training = function (mount) {
         const tgtD = parseInt(btn.dataset.di);
         trSnapshotBeforeChange();
 
-        /* Вырезаем сессию из источника */
-        const srcSessions = plan.weeks[srcWeek].days[srcDay].sessions;
-        const [movedSession] = srcSessions.splice(srcSession, 1);
-
-        /* Вставляем в целевой день */
-        trMigrateDayToSessions(plan.weeks[tgtW].days[tgtD]);
-        plan.weeks[tgtW].days[tgtD].sessions.push(movedSession);
+        if (copy) {
+          if (!trCopySessionToDay(plan, srcWeek, srcDay, srcSession, tgtW, tgtD)) return;
+        } else {
+          const srcSessions = plan.weeks[srcWeek].days[srcDay].sessions;
+          const [movedSession] = srcSessions.splice(srcSession, 1);
+          trMigrateDayToSessions(plan.weeks[tgtW].days[tgtD]);
+          plan.weeks[tgtW].days[tgtD].sessions.push(movedSession);
+        }
 
         trSavePlans(trGetPlans().map(p => p.id === plan.id ? plan : p));
         overlay.remove();
-        onSave();
+        onSave(tgtW, tgtD);
         const td = plan.weeks[tgtW].days[tgtD];
-        if (window.TrainingAI && TrainingAI.toast) TrainingAI.toast('Перенёс на ' + td.dow + ', ' + td.date);
+        if (window.TrainingAI && TrainingAI.toast) TrainingAI.toast((copy ? 'Скопировал' : 'Перенёс') + ' на ' + td.dow + ', ' + td.date);
       });
     });
   }
@@ -2274,6 +2303,15 @@ window.Screens.training = function (mount) {
         trOpenMoveModal(plan, w, d, s, () => renderTab('plan'));
       });
     });
+    content.querySelectorAll('.tr-session-copy').forEach(btn => {
+      btn.addEventListener('click', () => {
+        trOpenMoveModal(plan, +btn.dataset.week, +btn.dataset.day, +btn.dataset.session, targetWeek => {
+          collapsedWeeks = collapsedWeeks.filter(w => w !== targetWeek);
+          saveCollapsedWeeks(currentPlanId, collapsedWeeks);
+          renderTab('plan');
+        }, true);
+      });
+    });
 
     content.querySelectorAll('.tr-session-add-ex').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -2345,7 +2383,7 @@ window.Screens.training = function (mount) {
         });
       });
     });
-    content.querySelectorAll('.tr-day-add:not(.tr-day-clear):not(.tr-session-add-ex):not(.tr-session-move)').forEach(btn => {
+    content.querySelectorAll('.tr-day-add:not(.tr-day-clear):not(.tr-session-add-ex):not(.tr-session-move):not(.tr-session-copy)').forEach(btn => {
       btn.addEventListener('click', () => {
         const w = parseInt(btn.dataset.week, 10);
         const d = parseInt(btn.dataset.day, 10);

@@ -3,24 +3,9 @@ window.TrainingRecipes = (() => {
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const icon = name => '<i class="ti ti-' + name + '" aria-hidden="true"></i>';
   const bytes = n => n < 1024 * 1024 ? Math.max(1, Math.round(n / 1024)) + ' КБ' : (n / 1024 / 1024).toFixed(1).replace('.', ',') + ' МБ';
-  let active, pdfPromise;
-  function pdfLibrary() {
-    if (!pdfPromise) pdfPromise = import('../vendor/pdfjs-4.10.38/pdf.min.js').then(async pdf => {
-      pdf.GlobalWorkerOptions.workerSrc = new URL('js/vendor/pdfjs-4.10.38/pdf.worker.min.js', document.baseURI).href;
-      /* Первое добавление может произойти до активации SW. Сохраняем оба модуля явно:
-         просмотрщик и worker должны пережить закрытие страницы без сети. */
-      try {
-        const cache = await caches.open('nik-recipes-pdf-v1');
-        for (const file of ['pdf.min.js', 'pdf.worker.min.js']) {
-          const url = new URL('js/vendor/pdfjs-4.10.38/' + file, document.baseURI).href;
-          if (!await cache.match(url)) { const response = await fetch(url, { cache: 'force-cache' }); if (response.ok) await cache.put(url, response); }
-        }
-      } catch (e) { /* Ограничение кеша не мешает просмотру с интернетом. */ }
-      return pdf;
-    }).catch(e => { pdfPromise = null; throw e; });
-    return pdfPromise;
-  }
-  const message = e => e?.message === 'recipe-size' ? 'Файл должен быть не больше 10 МБ.' : e?.message === 'recipe-offline' ? 'Этот файл ещё не сохранён на устройстве. Открой его с интернетом.' : e?.message === 'recipe-auth' ? 'Войди в свой аккаунт, чтобы открыть рецепты.' : e?.name === 'QuotaExceededError' ? 'На устройстве не хватает места. Освободи память и попробуй ещё раз.' : e?.name === 'PasswordException' ? 'PDF защищён паролем. Добавь копию без пароля.' : 'Не удалось открыть файл. Попробуй ещё раз или скачай оригинал.';
+  let active, previews = Promise.resolve();
+  const pdfLibrary = () => RecipePDF.load();
+  const message = e => e?.message === 'recipe-size' ? 'Файл должен быть не больше 10 МБ.' : e?.message === 'recipe-offline' ? 'Этот файл ещё не сохранён на устройстве. Открой его с интернетом.' : e?.message === 'recipe-auth' ? 'Войди в свой аккаунт, чтобы открыть рецепты.' : e?.message === 'recipe-pdf-unavailable' ? 'Просмотр PDF пока недоступен. Файл сохранён, можно скачать оригинал или повторить с интернетом.' : e?.name === 'InvalidPDFException' ? 'Не удалось прочитать PDF. Проверь файл или скачай оригинал.' : e?.name === 'QuotaExceededError' ? 'На устройстве не хватает места. Освободи память и попробуй ещё раз.' : e?.name === 'PasswordException' ? 'PDF защищён паролем. Добавь копию без пароля.' : 'Не удалось открыть файл. Попробуй ещё раз или скачай оригинал.';
   function thumbnail(canvas) { return canvas.toDataURL('image/webp', .72); }
   async function describe(file) {
     if (!file.size || file.size > RecipeLibrary.MAX_BYTES) throw new Error('recipe-size');
@@ -28,13 +13,7 @@ window.TrainingRecipes = (() => {
     if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
       const header = new TextDecoder().decode(await file.slice(0, 1024).arrayBuffer());
       if (!header.includes('%PDF-')) throw new Error('recipe-file');
-      const pdf = await pdfLibrary(), task = pdf.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false });
-      try {
-        const doc = await task.promise, page = await doc.getPage(1), unit = page.getViewport({ scale: 1 });
-        const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = Math.min(1000, Math.ceil(unit.height * 320 / unit.width));
-        await page.render({ canvasContext: canvas.getContext('2d'), viewport: page.getViewport({ scale: Math.min(320 / unit.width, 1000 / unit.height) }) }).promise;
-        return { title, type: 'pdf', mime: 'application/pdf', pages: doc.numPages, thumb: thumbnail(canvas) };
-      } finally { await task.destroy(); }
+      return { title, type: 'pdf', mime: 'application/pdf', pages: 0, pagesKnown: false };
     }
     if (file.type.startsWith('image/') && !/svg|xml/i.test(file.type)) {
       const url = URL.createObjectURL(file), img = new Image();
@@ -47,6 +26,17 @@ window.TrainingRecipes = (() => {
       } finally { URL.revokeObjectURL(url); }
     }
     throw new Error('recipe-format');
+  }
+  async function pdfCover(uid, id, file) {
+    if (FirebaseSync.currentUser()?.uid !== uid || !RecipeLibrary.available()) return;
+    const pdf = await pdfLibrary(), task = pdf.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false });
+    try {
+      const doc = await task.promise, page = await doc.getPage(1), unit = page.getViewport({ scale: 1 });
+      const scale = Math.min(320 / unit.width, 1000 / unit.height), viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas'); canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+      await RecipeLibrary.preview(uid, id, doc.numPages, thumbnail(canvas));
+    } finally { await task.destroy(); }
   }
   function unmount() {
     if (!active) return;
@@ -80,7 +70,7 @@ window.TrainingRecipes = (() => {
         s.list.querySelector('[data-files]')?.addEventListener('click', () => s.root.querySelector('.rc-file-input').click());
         s.list.querySelector('[data-write]')?.addEventListener('click', () => editor()); return;
       }
-      s.list.innerHTML = `<div class="rc-grid">${items.map(r => `<button type="button" class="rc-card" data-open="${esc(r.id)}"><div class="rc-cover${r.type === 'text' ? ' rc-cover-text' : ''}">${r.thumb ? `<img src="${r.thumb}" alt="" loading="lazy">` : r.type === 'text' ? `<span class="rc-text-mark">${icon('notes')}</span><p>${esc(r.text?.slice(0, 180) || r.title)}</p>` : icon(r.type === 'pdf' ? 'file-type-pdf' : 'photo')}<span class="rc-type">${r.type === 'pdf' ? 'PDF · ' + r.pages + ' стр.' : r.type === 'text' ? 'Рецепт' : 'Фото'}</span></div><div class="rc-card-body"><h3>${esc(r.title)}</h3><span class="rc-card-meta">${r.pending ? icon('cloud-upload') + ' Ожидает синхронизации' : r.type === 'text' ? 'Своя запись' : bytes(r.size)}${!r.pending && r.offline ? '<span class="rc-offline" title="Доступно без интернета">' + icon('download') + '</span>' : ''}</span></div></button>`).join('')}</div>`;
+      s.list.innerHTML = `<div class="rc-grid">${items.map(r => `<button type="button" class="rc-card" data-open="${esc(r.id)}"><div class="rc-cover${r.type === 'text' ? ' rc-cover-text' : ''}">${r.thumb ? `<img src="${r.thumb}" alt="" loading="lazy">` : r.type === 'text' ? `<span class="rc-text-mark">${icon('notes')}</span><p>${esc(r.text?.slice(0, 180) || r.title)}</p>` : icon(r.type === 'pdf' ? 'file-type-pdf' : 'photo')}<span class="rc-type">${r.type === 'pdf' ? 'PDF' + (r.pagesKnown !== false ? ' · ' + r.pages + ' стр.' : '') : r.type === 'text' ? 'Рецепт' : 'Фото'}</span></div><div class="rc-card-body"><h3>${esc(r.title)}</h3><span class="rc-card-meta">${r.pending ? icon('cloud-upload') + ' Ожидает синхронизации' : r.type === 'text' ? 'Своя запись' : bytes(r.size)}${!r.pending && r.offline ? '<span class="rc-offline" title="Доступно без интернета">' + icon('download') + '</span>' : ''}</span></div></button>`).join('')}</div>`;
       s.list.querySelectorAll('[data-open]').forEach(b => b.onclick = () => open(b.dataset.open));
     }
     async function local() { const items = await RecipeLibrary.list(uid); if (alive()) { s.items = items; draw(); } }
@@ -107,7 +97,7 @@ window.TrainingRecipes = (() => {
         for (const file of files) {
           if (!alive()) break;
           status('Добавление ' + (added + errors.length + 1) + ' из ' + files.length + ': ' + file.name);
-          try { const meta = await describe(file); if (!alive()) break; await RecipeLibrary.add(uid, meta, file.slice(0, file.size, meta.mime)); added++; }
+          try { const meta = await describe(file); if (!alive()) break; const id = await RecipeLibrary.add(uid, meta, file.slice(0, file.size, meta.mime)); added++; if (meta.type === 'pdf') previews = previews.then(() => pdfCover(uid, id, file)).catch(() => {}); }
           catch (e) { errors.push(file.name + ': ' + (e.message === 'recipe-format' ? 'выбери PDF или изображение.' : message(e))); }
         }
       } finally { if (alive()) { s.busy = false; s.loaded = true; s.root.querySelector('[data-add]').disabled = false; await local(); status(errors.length ? errors.join(' ') : 'Добавлено: ' + added + (navigator.onLine === false ? '. Загрузится в облако при подключении.' : '')); } }
@@ -148,7 +138,7 @@ window.TrainingRecipes = (() => {
       if (!alive()) return;
       await local(); const item = s.items.find(r => r.id === id); if (!item || !alive()) return;
       s.dispose?.(); s.mode = 'reader'; s.root.querySelector('.rc-head').hidden = true; s.root.querySelector('.rc-search').hidden = true; status(''); s.list.classList.add('rc-reading');
-      s.list.innerHTML = `<div class="rc-reader-head"><button type="button" class="rc-secondary rc-back" data-back>${icon('arrow-left')} Рецепты</button><div class="rc-reader-actions"><button type="button" class="rc-icon" data-edit title="Редактировать" aria-label="Редактировать">${icon('pencil')}</button><button type="button" class="rc-icon" data-download title="Скачать оригинал" aria-label="Скачать оригинал">${icon('download')}</button><button type="button" class="rc-icon rc-danger" data-delete title="Удалить" aria-label="Удалить">${icon('trash')}</button></div></div><div class="rc-reader-title"><span class="rc-eyebrow">${item.type === 'pdf' ? 'PDF · ' + item.pages + ' стр. · ' + bytes(item.size) : item.type === 'image' ? 'Изображение · ' + bytes(item.size) : 'Своя запись'}</span><h2>${esc(item.title)}</h2></div><div class="rc-document" aria-busy="true"><div class="rc-loading">Открытие рецепта…</div></div>`;
+      s.list.innerHTML = `<div class="rc-reader-head"><button type="button" class="rc-secondary rc-back" data-back>${icon('arrow-left')} Рецепты</button><div class="rc-reader-actions"><button type="button" class="rc-icon" data-edit title="Редактировать" aria-label="Редактировать">${icon('pencil')}</button><button type="button" class="rc-icon" data-download title="Скачать оригинал" aria-label="Скачать оригинал">${icon('download')}</button><button type="button" class="rc-icon rc-danger" data-delete title="Удалить" aria-label="Удалить">${icon('trash')}</button></div></div><div class="rc-reader-title"><span class="rc-eyebrow">${item.type === 'pdf' ? 'PDF' + (item.pagesKnown !== false ? ' · ' + item.pages + ' стр.' : '') + ' · ' + bytes(item.size) : item.type === 'image' ? 'Изображение · ' + bytes(item.size) : 'Своя запись'}</span><h2>${esc(item.title)}</h2></div><div class="rc-document" aria-busy="true"><div class="rc-loading">Открытие рецепта…</div></div>`;
       const body = s.list.querySelector('.rc-document'), aliveView = () => alive() && s.mode === 'reader' && body.isConnected;
       let doc, loading, observer, url, resize, position, cancelled = false;
       s.dispose = () => { cancelled = true; observer?.disconnect(); resize?.disconnect(); if (position) window.removeEventListener('scroll', position); if (loading) void loading.destroy().catch(() => {}); if (url) URL.revokeObjectURL(url); };

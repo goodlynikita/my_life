@@ -1,7 +1,7 @@
 /* ============================================================
    SERVICE WORKER — офлайн кеш
    ============================================================ */
-const CACHE = 'nik-system-v330';
+const CACHE = 'nik-system-v331';
 const HERO_MEDIA_CACHE = 'nik-hero-media-v1';
 const RECIPE_PDF_CACHE = 'nik-recipes-pdf-v1';
 
@@ -36,6 +36,29 @@ const STATIC = [
   './css/home.css',
   './css/slides-kit.css',
   './css/training.css',
+  './img/m/body.png',
+  './img/m/full.png',
+  './img/m/arms.png',
+  './img/m/back.png',
+  './img/m/chest.png',
+  './img/m/core.png',
+  './img/m/legs.png',
+  './img/m/shoulders.png',
+  './img/m/chest_shoulders.png',
+  './img/m/chest_arms.png',
+  './img/m/chest_core.png',
+  './img/m/back_arms.png',
+  './img/m/back_shoulders.png',
+  './img/m/back_core.png',
+  './img/m/legs_core.png',
+  './img/m/legs_shoulders.png',
+  './img/m/legs_arms.png',
+  './img/m/ov_arms.png',
+  './img/m/ov_back.png',
+  './img/m/ov_chest.png',
+  './img/m/ov_core.png',
+  './img/m/ov_legs.png',
+  './img/m/ov_shoulders.png',
   './css/recipes.css',
   './css/challenges.css',
   './css/coach-home.css',
@@ -76,6 +99,7 @@ const STATIC = [
   './js/screens/home.js',
   './js/screens/training.js',
   './js/recipe-library.js',
+  './js/recipe-pdf.js',
   './js/screens/training-recipes.js',
   './js/screens/training-ai.js',
   './js/coach-dash.js',

@@ -56,6 +56,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         if (user) {
           if (FirebaseSync.touchUserIndex) FirebaseSync.touchUserIndex(user);
+          /* Без сети открываем проверенную копию этого аккаунта сразу. Очередь остаётся
+             закрыта до штатного восстановления связи и слияния с сервером. */
+          if (!isCoach && hasOwnBackup && navigator.onLine === false && Store.loadFromLocalBackup(user.uid)) {
+            if (FirebaseSync.startLocal) FirebaseSync.startLocal();
+            if (FirebaseSync.markBase) FirebaseSync.markBase();
+            resolve(); return;
+          }
           /* Пользователь залогинен — грузим его данные */
           try {
             /* При слабой сети быстро переходим в прежний офлайн-путь с копией этого аккаунта.

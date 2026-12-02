@@ -29,11 +29,11 @@ for (const raw of ['{broken', '[1,2]']) test('an invalid backup is not eligible 
   assert.equal(store.loadFromLocalBackup('same-user'), false);
 });
 
-async function boot({ owner = 'same-user', result = 'error', blocked = false, coach = false } = {}) {
+async function boot({ owner = 'same-user', result = 'error', blocked = false, coach = false, online = true } = {}) {
   const events = {}, items = new Map([['nik_backup_uid', owner], ['nik_local_backup', JSON.stringify(snapshot)]]);
   let authCallback, reads = 0, offlineBase = null, blockWait, pullOptions;
   const user = { uid: 'same-user', email: coach ? 'legacy@coach.you-app' : 'same@test.invalid' };
-  const context = vm.createContext({ console, setTimeout, clearTimeout, URLSearchParams, navigator: { onLine: true },
+  const context = vm.createContext({ console, setTimeout, clearTimeout, URLSearchParams, navigator: { onLine: online },
     location: { search: '', pathname: '/', hash: '#/training' },
     document: { addEventListener: (name, fn) => { events[name] = fn; } }, addEventListener() {},
     localStorage: { getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, value) },
@@ -52,6 +52,9 @@ async function boot({ owner = 'same-user', result = 'error', blocked = false, co
 test('a failed network startup opens its own backup and marks that exact copy as the offline merge base', async () => {
   const app = await boot(); assert.equal(app.ready, true); assert.equal(app.data.training.plans[0].id, 'saved-plan');
   assert.equal(app.offlineBase.tasks.list[0].id, 'saved-task');
+});
+test('explicit offline startup opens its own backup without awaiting a database request', async () => {
+  const app = await boot({ online: false }); assert.equal(app.ready, true); assert.equal(app.reads, 0); assert.equal(app.data.training.plans[0].id, 'saved-plan'); assert.equal(app.offlineBase.training.plans[0].id, 'saved-plan');
 });
 test('a confirmed empty server does not revive deleted records from an old local backup', async () => {
   const app = await boot({ result: false }); assert.equal(app.data.training.plans.length, 0); assert.equal(app.offlineBase, null);

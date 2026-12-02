@@ -57,6 +57,7 @@ window.RecipeLibrary = (() => {
     const mime = meta.type === 'pdf' ? 'application/pdf' : meta.type === 'text' ? 'text/plain' : String(meta.mime || '');
     if (meta.type === 'image' && !/^image\/(jpeg|png|webp|gif|avif|heic|heif)$/.test(mime)) return null;
     const out = { id, title, type: meta.type, mime, size, pages: Math.max(1, Math.min(10000, Number(meta.pages) || 1)), createdAt: Number(meta.createdAt) || Date.now(), updatedAt: Number(meta.updatedAt) || Number(meta.createdAt) || Date.now() };
+    if (meta.type === 'pdf') out.pagesKnown = meta.pagesKnown !== false && Number(meta.pages) > 0;
     if (typeof meta.thumb === 'string' && /^data:image\/(webp|jpeg);base64,[A-Za-z0-9+/=]+$/.test(meta.thumb) && meta.thumb.length < 100000) out.thumb = meta.thumb;
     if (meta.type === 'text') out.text = String(meta.text || '').slice(0, 30000);
     return out;
@@ -83,6 +84,14 @@ window.RecipeLibrary = (() => {
   }
   async function remove(uid, id) {
     await change(uid, id, rec => rec ? { ...rec, blob: null, pending: 'delete', rev: revision() } : undefined);
+    notify(uid); void sync(uid).catch(() => {});
+  }
+  async function preview(uid, id, pages, thumb) {
+    await change(uid, id, rec => {
+      if (!rec || rec.pending === 'delete') return undefined;
+      const meta = clean({ ...rec.meta, pages, pagesKnown: true, thumb }, id);
+      return { ...rec, meta, pending: 'put', rev: revision() };
+    });
     notify(uid); void sync(uid).catch(() => {});
   }
   function encode(blob) {
@@ -142,5 +151,5 @@ window.RecipeLibrary = (() => {
     guard(uid); notify(uid); return blob;
   }
   window.addEventListener('online', () => { const uid = user(); if (uid && dbPromise) void sync(uid).catch(() => {}); });
-  return { available, MAX_BYTES, list, add, edit, remove, refresh, sync, file, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+  return { available, MAX_BYTES, list, add, edit, remove, preview, refresh, sync, file, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
 })();

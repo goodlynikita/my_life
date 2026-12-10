@@ -31,7 +31,7 @@ for (const raw of ['{broken', '[1,2]']) test('an invalid backup is not eligible 
 
 async function boot({ owner = 'same-user', result = 'error', blocked = false, coach = false, online = true } = {}) {
   const events = {}, items = new Map([['nik_backup_uid', owner], ['nik_local_backup', JSON.stringify(snapshot)]]);
-  let authCallback, reads = 0, offlineBase = null, blockWait, pullOptions;
+  let authCallback, reads = 0, offlineBase = null, blockWait, pullOptions, startedLocal = false;
   const user = { uid: 'same-user', email: coach ? 'legacy@coach.you-app' : 'same@test.invalid' };
   const context = vm.createContext({ console, setTimeout, clearTimeout, URLSearchParams, navigator: { onLine: online },
     location: { search: '', pathname: '/', hash: '#/training' },
@@ -43,21 +43,22 @@ async function boot({ owner = 'same-user', result = 'error', blocked = false, co
   context.FirebaseSync = { isCoach: () => coach, onAuth: callback => { authCallback = callback; return () => {}; },
     isBlocked: async (_user, wait) => { blockWait = wait; return blocked; }, pullIntoStore: async options => { pullOptions = options; reads++; return result; },
     markBase: () => { offlineBase = JSON.parse(JSON.stringify(context.Store.get())); }, logout: async () => {},
+    startLocal: () => { startedLocal = true; return true; },
   };
   vm.runInContext(readFileSync(new URL('../js/app.js', import.meta.url), 'utf8'), context);
   const starting = events.DOMContentLoaded(); await new Promise(resolve => setImmediate(resolve));
   await authCallback(user); await starting;
-  return { data: context.Store.get(), reads, offlineBase, blocked: context._accountBlocked, ready: context._appReady, blockWait, pullOptions };
+  return { data: context.Store.get(), reads, offlineBase, blocked: context._accountBlocked, ready: context._appReady, blockWait, pullOptions, startedLocal };
 }
-test('a failed network startup opens its own backup and marks that exact copy as the offline merge base', async () => {
+test('online startup opens its own backup without waiting for the data request and keeps a merge base', async () => {
   const app = await boot(); assert.equal(app.ready, true); assert.equal(app.data.training.plans[0].id, 'saved-plan');
-  assert.equal(app.offlineBase.tasks.list[0].id, 'saved-task');
+  assert.equal(app.offlineBase.tasks.list[0].id, 'saved-task'); assert.equal(app.reads, 0); assert.equal(app.startedLocal, true);
 });
 test('explicit offline startup opens its own backup without awaiting a database request', async () => {
   const app = await boot({ online: false }); assert.equal(app.ready, true); assert.equal(app.reads, 0); assert.equal(app.data.training.plans[0].id, 'saved-plan'); assert.equal(app.offlineBase.training.plans[0].id, 'saved-plan');
 });
 test('a confirmed empty server does not revive deleted records from an old local backup', async () => {
-  const app = await boot({ result: false }); assert.equal(app.data.training.plans.length, 0); assert.equal(app.offlineBase, null);
+  const app = await boot({ result: false, owner: null }); assert.equal(app.data.training.plans.length, 0); assert.equal(app.offlineBase, null);
 });
 test('startup never falls back to another account data after a failed network request', async () => {
   const app = await boot({ owner: 'other-user' }); assert.equal(app.data.training.plans.length, 0); assert.equal(app.offlineBase, null);
@@ -112,8 +113,17 @@ test('database and authentication requests are never served from the application
 
 // A short fallback is safe only when the signed-in account owns the local copy.
 test('weak-network startup uses the shorter wait only for its own verified backup', async () => {
-  const own = await boot(); assert.equal(own.blockWait, 300); assert.equal(own.pullOptions.timeoutMs, 450);
+  const own = await boot(); assert.equal(own.blockWait, 300); assert.equal(own.reads, 0); assert.equal(own.startedLocal, true);
   for (const options of [{ owner: 'someone-else' }, { owner: null }, { coach: true }]) {
     const other = await boot(options); assert.equal(other.blockWait, 3000); assert.equal(other.pullOptions.timeoutMs, 6000);
   }
+});
+
+test('offline cache registration starts without waiting for image load or the window load event', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('navigator.serviceWorker.register'));
+  let registrations = 0;
+  const context = vm.createContext({ navigator: { serviceWorker: { register: () => { registrations++; return Promise.resolve({ update() {} }); } } }, document: { addEventListener() {} }, addEventListener() {}, console }); context.window = context;
+  vm.runInContext(script, context);
+  assert.equal(registrations, 1);
 });

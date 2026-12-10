@@ -135,12 +135,11 @@
 <script defer src="js/app.js"></script>
 <script>
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js')
+    /* Кеш начинает устанавливаться сразу, не дожидаясь тяжёлых картинок персонажа. */
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
       .then(r => { /* вернулся в приложение: проверяем, нет ли новой версии (поставится фоном) */
         document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') r.update().catch(() => {}); }); })
       .catch(e => console.log('SW error:', e));
-  });
 }
 </script>
 <script defer src="js/hi.js"></script>

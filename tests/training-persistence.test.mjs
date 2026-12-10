@@ -16,6 +16,7 @@ const initial = () => ({
   habits: { list: [] }, _rev: { training: 1 },
 });
 const workout = () => ({ date: '08.11', done: true, sessions: [{ type: 'Силовая', exercises: [{ name: 'Жим', weight: 50, reps: 10, setDetails: [{ weight: 50, reps: 10 }] }] }] });
+const savedCopy = () => new Map([['nik_backup_uid', 'client-a'], ['nik_local_backup', JSON.stringify(initial())]]);
 function client(server, storage = new Map(), uid = 'client-a', control = {}) {
   let timerId = 0;
   const timers = new Map();
@@ -32,7 +33,7 @@ function client(server, storage = new Map(), uid = 'client-a', control = {}) {
     clearTimeout: id => timers.delete(id), setInterval: () => ++timerId, clearInterval() {},
     initializeApp: () => ({}), getDatabase: () => ({}), getAuth: () => auth, signOut: async () => { auth.currentUser = null; },
     ref: (_, path = '') => path,
-    get: async path => ({ exists: () => read(server, path) != null, val: () => copy(read(server, path)) }),
+    get: async path => { if (control.beforeGet) await control.beforeGet(path); return { exists: () => read(server, path) != null, val: () => copy(read(server, path)) }; },
     set: async (path, v) => write(server, path, v),
     update: async (path, changes) => {
       if (control.failUpdate) throw new Error('network disconnected');
@@ -401,4 +402,52 @@ test('opening training without plans never creates or saves an empty plan', () =
   const context = vm.createContext({ trGetPlans: () => [], trActivePlan: () => null, Store: { set: () => { throw new Error('unexpected write'); } } });
   vm.runInContext(source.slice(source.indexOf('function trEnsureSeedPlan()'), source.indexOf('function trCreateNextPlan()')), context);
   assert.equal(context.trEnsureSeedPlan(), null);
+});
+
+test('cached startup keeps writes paused until the server arrives, then merges the workout with fresh server fields', async () => {
+  const server = { users: { 'client-a': initial() } }, storage = savedCopy();
+  server.users['client-a'].training.coachNote = 'Новая заметка тренера';
+  let release; const wait = new Promise(resolve => { release = resolve; });
+  const control = { beforeGet: async path => { if (path === 'users/client-a') await wait; } };
+  const page = client(server, storage, 'client-a', control);
+  assert.equal(page.context.Store.loadFromLocalBackup('client-a'), true);
+  page.context.FirebaseSync.startLocal(); page.context.FirebaseSync.markBase();
+  page.context.Store.set('training.plans.0.weeks.0.days.0', workout());
+  await page.flush(); assert.equal(server.users['client-a'].training.plans[0].weeks[0].days[0].sessions[0].exercises.length, 0);
+  release(); await new Promise(resolve => setImmediate(resolve)); await page.flush();
+  assert.equal(server.users['client-a'].training.plans[0].weeks[0].days[0].sessions[0].exercises[0].weight, 50);
+  assert.equal(server.users['client-a'].training.coachNote, 'Новая заметка тренера');
+  assert.ok(control.events.some(e => e.type === 'firebase-remote-update' && e.detail.initialSync));
+});
+
+test('a confirmed empty server clears an untouched cached copy during background startup', async () => {
+  const server = {}, storage = savedCopy(), page = client(server, storage);
+  page.context.Store.loadFromLocalBackup('client-a'); page.context.FirebaseSync.startLocal(); page.context.FirebaseSync.markBase();
+  await new Promise(resolve => setImmediate(resolve)); await page.flush();
+  assert.equal(page.context.Store.get().training.plans.length, 0);
+  assert.equal(server.users, undefined);
+  assert.ok(!storage.get('nik_local_backup').includes('plan-1'));
+});
+
+test('a failed background read keeps the cached workout and journal without sending writes', async () => {
+  const server = { users: { 'client-a': initial() } }, storage = savedCopy();
+  const page = client(server, storage, 'client-a', { beforeGet: async () => { throw Error('offline'); } });
+  page.context.Store.loadFromLocalBackup('client-a'); page.context.FirebaseSync.startLocal(); page.context.FirebaseSync.markBase();
+  page.context.Store.set('training.plans.0.weeks.0.days.0', workout());
+  await new Promise(resolve => setImmediate(resolve)); await page.flush();
+  assert.equal(page.context.Store.get().training.plans[0].weeks[0].days[0].sessions[0].exercises[0].weight, 50);
+  assert.equal(server.users['client-a'].training.plans[0].weeks[0].days[0].sessions[0].exercises.length, 0);
+  assert.ok(storage.get('nik_training_pending_client-a'));
+});
+
+test('background startup waits for the open editor before replacing the rendered plan', async () => {
+  const server = { users: { 'client-a': initial() } }, storage = savedCopy(), control = {};
+  const page = client(server, storage, 'client-a', control);
+  let modal = true; page.context.document.querySelector = () => modal ? {} : null;
+  page.context.Store.loadFromLocalBackup('client-a'); page.context.FirebaseSync.startLocal(); page.context.FirebaseSync.markBase();
+  server.users['client-a'].training.coachNote = 'Заметка с другого устройства';
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.context.Store.get().training.coachNote, undefined);
+  modal = false; await page.context.testRetry();
+  assert.equal(page.context.Store.get().training.coachNote, 'Заметка с другого устройства');
 });

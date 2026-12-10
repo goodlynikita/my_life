@@ -46,8 +46,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         unsubscribe();
         const isCoach = FirebaseSync.isCoach && FirebaseSync.isCoach();
         const hasOwnBackup = !!(user && !isCoach && Store.hasLocalBackup && Store.hasLocalBackup(user.uid));
-        /* С копией этого аккаунта быстрее переходим в штатный офлайн-путь.
-           Сервер всё равно проверяем первым, очередь ждёт сверки и слияния. */
+        /* Проверяем запрет доступа. Своя сохранённая копия не ждёт загрузки базы,
+           но очередь правок остаётся закрыта до фоновой сверки с сервером. */
         if (user && FirebaseSync.isBlocked && await FirebaseSync.isBlocked(user, hasOwnBackup ? 300 : 3000)) {
           /* Доступ закрыт из админки */
           window._accountBlocked = true;
@@ -56,9 +56,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         if (user) {
           if (FirebaseSync.touchUserIndex) FirebaseSync.touchUserIndex(user);
-          /* Без сети открываем проверенную копию этого аккаунта сразу. Очередь остаётся
-             закрыта до штатного восстановления связи и слияния с сервером. */
-          if (!isCoach && hasOwnBackup && navigator.onLine === false && Store.loadFromLocalBackup(user.uid)) {
+          /* navigator.onLine может быть true даже при зависшем интернете.
+             Для повторного запуска всегда открываем копию подтверждённого аккаунта,
+             а свежие данные подтягиваем штатным трёхсторонним слиянием в фоне. */
+          if (!isCoach && hasOwnBackup && Store.loadFromLocalBackup(user.uid)) {
             if (FirebaseSync.startLocal) FirebaseSync.startLocal();
             if (FirebaseSync.markBase) FirebaseSync.markBase();
             resolve(); return;

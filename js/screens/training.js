@@ -2770,14 +2770,14 @@ window.Screens.training = function (mount) {
     mount.querySelectorAll('.tr-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === first)); renderTab(first); }
 
   /* Данные обновились с Firebase — не перерисовываем если юзер редактирует */
-  function _onRemoteUpdate() {
+  function _onRemoteUpdate(event) {
     const active = document.activeElement;
     const isEditing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT');
-    if (isEditing) return; /* пользователь вводит данные — не мешаем */
+    if (isEditing || document.querySelector('.tr-modal-overlay')) return; /* пользователь вводит данные — не мешаем */
     populatePlanSelect();
     /* Перерисовываем только если не на вкладке план (там идёт ввод) */
     const activeTab = document.querySelector('.tr-tab.active')?.dataset.tab || 'plan';
-    if (activeTab !== 'plan') renderTab(activeTab);
+    if (activeTab !== 'plan' || event?.detail?.initialSync) renderTab(activeTab);
   }
   window.addEventListener('firebase-remote-update', _onRemoteUpdate);
   const _onSlots = () => { const t = document.querySelector('.tr-tab.active')?.dataset.tab || 'plan'; if (t === 'plan' && !(document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) renderTab('plan'); };

@@ -389,17 +389,25 @@ const FirebaseSync = (() => {
     _retryT = setInterval(_retryPull, 20000);
     window.addEventListener('online', _retryPull);
   }
+  function _editingLocal() {
+    const active = document.activeElement;
+    return !!(document.querySelector?.('.tr-modal-overlay,.tr-dragging') || (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)));
+  }
   async function _retryPull() {
     const root = userRoot();
-    if (_loaded || !_offline || navigator.onLine === false || !root || !_auth.currentUser || isCoachUser(_auth.currentUser)) return;
+    if (_loaded || !_offline || navigator.onLine === false || !root || !_auth.currentUser || isCoachUser(_auth.currentUser) || _editingLocal()) return;
     try {
       const snap = await Promise.race([get(ref(_db, root)), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))]);
-      if (_loaded || userRoot() !== root) return;
+      if (_loaded || userRoot() !== root || _editingLocal()) return;
       const remote = snap.exists() ? snap.val() : null;
       const tops = [...new Set([..._queue.keys()].map(p => String(p).split('.')[0]))]; _queue.clear();
       let mine = null; try { mine = JSON.parse(JSON.stringify(Store.get() || {})); } catch (e) {}
       const base = _base || {};
-      if (remote) { _setBase(remote); Store.replaceAll(remote); _snapshot(remote); }
+      /* Подтверждённо пустой сервер тоже заменяет локальную копию: удалённые
+         записи не должны возвращаться при быстром старте. Неотправленные правки
+         восстанавливаются ниже из журнала относительно их собственной базы. */
+      _setBase(remote); Store.replaceAll(remote || {});
+      if (remote) _snapshot(remote);
       _loaded = true; _offline = false; _base = null;
       clearInterval(_retryT); _retryT = null; window.removeEventListener('online', _retryPull);
       if (!_pollTimer) _pollTimer = setInterval(_silentPull, 300000);
@@ -409,7 +417,7 @@ const FirebaseSync = (() => {
         try { const r = (remote || {})[top], m = merge3(base[top], mine[top], r); if (m !== undefined && !_sameData(m, r)) Store.set(top, m); } catch (e) {} });
       _restorePendingSections(remote);
       setStatus('Данные загружены');
-      window.dispatchEvent(new CustomEvent('firebase-remote-update', { detail: { sections: Object.keys(Store.get() || {}) } }));
+      window.dispatchEvent(new CustomEvent('firebase-remote-update', { detail: { sections: Object.keys(Store.get() || {}), initialSync: true } }));
     } catch (e) {}
   }
 
